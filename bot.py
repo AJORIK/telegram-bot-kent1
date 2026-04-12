@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -28,7 +28,7 @@ TOKEN = os.getenv("BOT_TOKEN", "")
 BOT_NAME = os.getenv("BOT_NAME", "Bonus Bot")
 WELCOME_TEXT = env_text(
     "WELCOME_TEXT",
-    "Привет! Добро пожаловать в наш Telegram-бот.\\n\\n"
+    "Привет! Добро пожаловать в наш Telegram-бот.\n\n"
     "Нажми на кнопку ниже, чтобы получить бонус.",
 )
 PROMO_BUTTON_TEXT = env_text("PROMO_BUTTON_TEXT", "ЖМИ И КРУТИ КАЖДЫЙ ДЕНЬ")
@@ -39,16 +39,14 @@ PROMO_URL = os.getenv(
 PROMO_MESSAGE = env_text(
     "PROMO_MESSAGE",
     '<b>🎡 Тебе доступно одно <u>БЕСПЛАТНОЕ</u> вращение в '
-    '<a href="https://t.me/play_spinrise_bot/dapp?startapp=chbBHNzaPxA">турбине удачи JetTon</a> ✈️</b>\\n\\n'
-    '🎁 Крути турбину <b>ЕЖЕДНЕВНО</b> и получай реальные денежные бонусы 🚀\\n\\n'
+    '<a href="https://t.me/play_spinrise_bot/dapp?startapp=chbBHNzaPxA">турбине удачи JetTon</a> ✈️</b>\n\n'
+    '🎁 Крути турбину <b>ЕЖЕДНЕВНО</b> и получай реальные денежные бонусы 🚀\n\n'
     '✅ <a href="https://t.me/play_spinrise_bot/dapp?startapp=chbBHNzaPxA">Активируй бонус</a> '
-    '<b>425% к депам и 250 ФРИСПИНОВ</b> для быстрого старта ⚡️\\n\\n'
+    '<b>425% к депам и 250 ФРИСПИНОВ</b> для быстрого старта ⚡️\n\n'
     '▶️ <a href="https://t.me/play_spinrise_bot/dapp?startapp=chbBHNzaPxA">ЖМИ И КРУТИ КАЖДЫЙ ДЕНЬ</a> ◀️',
 )
 BONUS_TEXT = env_text("BONUS_TEXT", PROMO_MESSAGE)
 BUTTON_TEXT = env_text("BUTTON_TEXT", "Получить бонус!")
-DAILY_INTERVAL_HOURS = int(os.getenv("DAILY_INTERVAL_HOURS", "24"))
-DAILY_CHECK_EVERY_MINUTES = int(os.getenv("DAILY_CHECK_EVERY_MINUTES", "10"))
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data" if Path("/data").exists() else "."))
 SUBSCRIBERS_FILE = DATA_DIR / "subscribers.json"
 VIDEO_FILE_NAME = os.getenv("VIDEO_FILE", "promo.mp4")
@@ -63,7 +61,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BONUS_CALLBACK = "get_bonus"
-DAILY_JOB_NAME = "daily-broadcast-check"
 
 
 class SubscriberStore:
@@ -115,12 +112,6 @@ class SubscriberStore:
     def iter_active(self) -> list[Dict[str, Any]]:
         return [value for value in self._data.values() if value.get("is_active")]
 
-    def mark_sent(self, chat_id: int) -> None:
-        key = str(chat_id)
-        if key in self._data:
-            self._data[key]["last_daily_sent_at"] = utc_now_iso()
-            self.save()
-
     def deactivate(self, chat_id: int) -> None:
         key = str(chat_id)
         if key in self._data:
@@ -137,23 +128,6 @@ def utc_now() -> datetime:
 
 def utc_now_iso() -> str:
     return utc_now().isoformat()
-
-
-def parse_iso(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
-
-
-def should_send_now(record: Dict[str, Any], *, now: datetime) -> bool:
-    interval = timedelta(hours=DAILY_INTERVAL_HOURS)
-    last_sent_at = parse_iso(record.get("last_daily_sent_at"))
-    created_at = parse_iso(record.get("created_at")) or now
-    due_at = (last_sent_at or created_at) + interval
-    return now >= due_at
 
 
 def build_keyboard() -> InlineKeyboardMarkup:
@@ -219,8 +193,6 @@ async def send_promo_bundle(application: Application, chat_id: int, *, mark_sent
             reply_markup=build_promo_keyboard(),
         )
         await send_video_file(application, chat_id)
-        if mark_sent:
-            store.mark_sent(chat_id)
         logger.info("Промо-пакет отправлен в чат %s", chat_id)
         return True
     except Forbidden:
@@ -240,33 +212,9 @@ async def get_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await send_promo_bundle(context.application, query.message.chat_id, mark_sent=False)
 
 
-async def daily_broadcast_check(context: ContextTypes.DEFAULT_TYPE) -> None:
-    now = utc_now()
-    sent = 0
-    for record in store.iter_active():
-        chat_id = int(record["chat_id"])
-        if should_send_now(record, now=now):
-            success = await send_promo_bundle(context.application, chat_id, mark_sent=True)
-            if success:
-                sent += 1
-    if sent:
-        logger.info("Цикл ежедневной рассылки завершён, отправлено: %s", sent)
-
-
 async def post_init(application: Application) -> None:
     await set_commands(application)
-
-    existing_jobs = application.job_queue.get_jobs_by_name(DAILY_JOB_NAME)
-    for job in existing_jobs:
-        job.schedule_removal()
-
-    application.job_queue.run_repeating(
-        daily_broadcast_check,
-        interval=timedelta(minutes=DAILY_CHECK_EVERY_MINUTES),
-        first=timedelta(minutes=1),
-        name=DAILY_JOB_NAME,
-    )
-    logger.info("Команды установлены, проверка рассылки каждые %s мин.", DAILY_CHECK_EVERY_MINUTES)
+    logger.info("Команды установлены.")
     logger.info("Файл подписчиков: %s", SUBSCRIBERS_FILE)
     logger.info("Видео для отправки: %s", VIDEO_PATH)
 
